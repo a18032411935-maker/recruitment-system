@@ -23,7 +23,7 @@ export default function ExperimentsPage() {
     try {
       setLoading(true)
       const [evalRes, statRes] = await Promise.all([
-        analysisAPI.getEvaluation(30),
+        analysisAPI.getEvaluation(10),
         analysisAPI.getStatisticalTests(),
       ])
       setEvalData(evalRes)

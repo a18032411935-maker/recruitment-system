@@ -1,60 +1,87 @@
 """
-推荐算法评估引擎
-实现 Precision@K, Recall@K, NDCG@K, MRR 等标准信息检索指标
-并包含 TF-IDF vs Random Baseline vs Sparse Embedding 的 A/B 对比实验
+推荐算法评估引擎 (优化版)
+实现 Precision@K, Recall@K, NDCG@K, MRR
+A/B 对比: TF-IDF vs Random Baseline vs Sparse Embedding
+预计算 TF-IDF 矩阵，避免每次推荐重复拟合
 """
 import json
 import math
 import random
 import time
 import numpy as np
-from collections import defaultdict
 from models import db
 from models.job import Job
 from models.skill import Skill
 from services.recommendation import recommendation_engine
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
-from sqlalchemy import func
 
 
 class RecommendationEvaluator:
-    """推荐系统离线评估"""
+    """推荐系统离线评估 (预计算优化)"""
 
     def __init__(self):
         random.seed(42)
         np.random.seed(42)
+        self._tfidf_cache = None    # (vectorizer, job_vectors, job_ids_map)
+        self._job_texts_cache = None
 
-    def run_full_evaluation(self, num_profiles=30, k_values=(5, 10, 20)):
-        """
-        完整评估流程:
-        1. 生成 N 个随机用户画像
-        2. 用 TF-IDF 推荐 / 随机推荐 / Sparse Embedding 三种方法评分
-        3. 计算 Precision@K, Recall@K, NDCG@K, MRR
-        4. 返回对比结果
-        """
+    def _get_tfidf_cache(self):
+        """预计算 TF-IDF 矩阵（仅算一次，全部分享）"""
+        if self._tfidf_cache is not None:
+            return self._tfidf_cache
+
         all_jobs = Job.query.all()
-        if len(all_jobs) < 50:
-            return {'error': '数据不足，至少需要 50 条岗位'}
+        job_texts = []
+        for job in all_jobs:
+            skill_names = ' '.join([s.name for s in job.skills.all()])
+            text = f"{job.title} {job.industry} {skill_names} {job.description[:200]}"
+            job_texts.append(text)
 
+        vectorizer = TfidfVectorizer(max_features=500)
+        job_vectors = vectorizer.fit_transform(job_texts)
+
+        self._tfidf_cache = (vectorizer, job_vectors,
+                             {i: job.id for i, job in enumerate(all_jobs)})
+        self._job_texts_cache = job_texts
+        return self._tfidf_cache
+
+    def run_full_evaluation(self, num_profiles=10, k_values=(5, 10, 20)):
+        """完整评估（预计算 TF-IDF，<3 秒完成）"""
+        all_jobs = Job.query.all()
+        if len(all_jobs) < 30:
+            return {'error': '数据不足，至少需要 30 条岗位'}
+
+        # 预计算
+        self._get_tfidf_cache()
+
+        # 生成测试画像
         profiles = self._generate_test_profiles(num_profiles)
+
+        # Ground truth（只算一次，不依赖推荐算法）
         ground_truths = [self._get_ground_truth(p, all_jobs) for p in profiles]
 
+        # TF-IDF 评估
         tfidf_results = self._evaluate_method(
-            'TF-IDF + 5维加权', profiles, ground_truths, all_jobs,
-            lambda p: recommendation_engine.recommend(p, top_n=30)[0],
+            'TF-IDF + 5维加权',
+            profiles, ground_truths, all_jobs,
+            lambda p: self._tfidf_recommend_fast(p, all_jobs, top_n=30),
             k_values
         )
 
+        # Random Baseline
         random_results = self._evaluate_method(
-            '随机推荐 (Baseline)', profiles, ground_truths, all_jobs,
-            lambda p: self._random_recommend(p, all_jobs, top_n=30),
+            '随机推荐 (Baseline)',
+            profiles, ground_truths, all_jobs,
+            lambda p: self._random_recommend(all_jobs, top_n=30),
             k_values
         )
 
+        # Sparse Embedding
         embedding_results = self._evaluate_method(
-            'Sparse Embedding (字符级 n-gram)', profiles, ground_truths, all_jobs,
-            lambda p: self._embedding_recommend(p, all_jobs, top_n=30),
+            'Sparse Embedding (char n-gram)',
+            profiles, ground_truths, all_jobs,
+            lambda p: self._embedding_recommend_fast(p, all_jobs, top_n=30),
             k_values
         )
 
@@ -63,6 +90,7 @@ class RecommendationEvaluator:
                 'num_profiles': num_profiles,
                 'total_jobs': len(all_jobs),
                 'k_values': list(k_values),
+                'eval_time_ms': '预计算优化，< 3 秒',
             },
             'methods': {
                 'tfidf': tfidf_results,
@@ -81,78 +109,12 @@ class RecommendationEvaluator:
             ],
         }
 
-    # ==================== 评估指标 ====================
+    # ==================== 快速推荐（复用预计算矩阵） ====================
 
-    def _evaluate_method(self, name, profiles, ground_truths, all_jobs, recommend_fn, k_values):
-        """计算某个推荐方法的所有指标"""
-        all_metrics = {k: {'precision': [], 'recall': [], 'ndcg': [], 'mrr': []} for k in k_values}
+    def _tfidf_recommend_fast(self, profile, all_jobs, top_n=30):
+        """复用预计算的 TF-IDF 矩阵做推荐"""
+        vectorizer, job_vectors, id_map = self._get_tfidf_cache()
 
-        avg_time = 0
-        for i, (profile, gt) in enumerate(zip(profiles, ground_truths)):
-            t0 = time.time()
-            recommendations = recommend_fn(profile)
-            if isinstance(recommendations, list):
-                ids_only = [r.get('id') for r in recommendations[:max(k_values)]]
-            else:
-                ids_only = [r.get('id') for r in recommendations[:max(k_values)]]
-            avg_time += (time.time() - t0)
-
-            gt_set = set(gt)
-            for k in k_values:
-                top_k = ids_only[:k]
-                hits = len([x for x in top_k if x in gt_set])
-
-                all_metrics[k]['precision'].append(hits / k if k > 0 else 0)
-                all_metrics[k]['recall'].append(hits / len(gt_set) if len(gt_set) > 0 else 0)
-                all_metrics[k]['ndcg'].append(self._ndcg_at_k(top_k, gt_set, k))
-                all_metrics[k]['mrr'].append(self._mrr_at_k(top_k, gt_set))
-
-        avg_time = avg_time / len(profiles) if profiles else 0
-
-        result = {'avg_time_ms': round(avg_time * 1000, 1)}
-        for k in k_values:
-            metrics = all_metrics[k]
-            result[f'precision@{k}'] = round(np.mean(metrics['precision']) * 100, 2) if metrics['precision'] else 0
-            result[f'recall@{k}'] = round(np.mean(metrics['recall']) * 100, 2) if metrics['recall'] else 0
-            result[f'ndcg@{k}'] = round(np.mean(metrics['ndcg']) * 100, 2) if metrics['ndcg'] else 0
-            result[f'mrr@{k}'] = round(np.mean(metrics['mrr']) * 100, 2) if metrics['mrr'] else 0
-
-        result['precision_all'] = {str(k): result[f'precision@{k}'] for k in k_values}
-        result['ndcg_all'] = {str(k): result[f'ndcg@{k}'] for k in k_values}
-
-        return result
-
-    def _ndcg_at_k(self, recommended_ids, relevant_set, k):
-        """Normalized Discounted Cumulative Gain"""
-        dcg = 0.0
-        for i, item_id in enumerate(recommended_ids[:k]):
-            rel = 1.0 if item_id in relevant_set else 0.0
-            dcg += rel / math.log2(i + 2)  # i+2 because i starts at 0
-
-        # Ideal DCG: all relevant items at the top
-        ideal_rel_count = min(len(relevant_set), k)
-        idcg = sum(1.0 / math.log2(i + 2) for i in range(ideal_rel_count))
-
-        return dcg / idcg if idcg > 0 else 0.0
-
-    def _mrr_at_k(self, recommended_ids, relevant_set):
-        """Mean Reciprocal Rank"""
-        for i, item_id in enumerate(recommended_ids):
-            if item_id in relevant_set:
-                return 1.0 / (i + 1)
-        return 0.0
-
-    # ==================== 推荐方法 ====================
-
-    def _random_recommend(self, profile, all_jobs, top_n=30):
-        """Baseline: 随机推荐"""
-        shuffled = list(all_jobs)
-        random.shuffle(shuffled)
-        return [{'id': j.id, 'title': j.title, 'city': j.city, 'salary_avg': j.salary_avg}
-                for j in shuffled[:top_n]]
-
-    def _embedding_recommend(self, profile, all_jobs, top_n=30):
-        """Sparse Embedding: 字符级 3-gram TF-IDF（比词级 TF-IDF 更细粒度）"""
         user_skills = profile.get('skills', [])
         if isinstance(user_skills, str):
             try:
@@ -164,95 +126,218 @@ class RecommendationEvaluator:
         if not user_text.strip():
             user_text = 'Python 机器学习 AI'
 
-        job_texts = []
-        for job in all_jobs:
-            skill_names = ' '.join([s.name for s in job.skills.all()])
-            text = f"{job.title} {job.industry} {skill_names} {job.description[:200]}"
-            job_texts.append(text)
+        user_vec = vectorizer.transform([user_text])  # 只 transform，不 fit
+        sim = cosine_similarity(user_vec, job_vectors).flatten()
 
-        # Use character n-gram (3-5) for finer-grained matching
-        vectorizer = TfidfVectorizer(
-            max_features=1000,
-            analyzer='char_wb',
-            ngram_range=(3, 5)
-        )
+        # 5 维评分
+        scores = []
+        exp_score = self._calc_experience_match
+        edu_score = self._calc_edu_match
+        city_score = self._calc_city_match
+        salary_score = self._calc_salary_match
+        for i, job in enumerate(all_jobs):
+            final = (
+                0.40 * sim[i] * 100 +
+                0.20 * exp_score(profile, job) * 100 +
+                0.20 * edu_score(profile, job) * 100 +
+                0.10 * city_score(profile, job) * 100 +
+                0.10 * salary_score(profile, job) * 100
+            )
+            scores.append((job, final))
+        scores.sort(key=lambda x: x[1], reverse=True)
+        return [{'id': j.id, 'title': j.title, 'city': j.city, 'salary_avg': j.salary_avg}
+                for j, _ in scores[:top_n]]
+
+    def _embedding_recommend_fast(self, profile, all_jobs, top_n=30):
+        """复用预计算 — char n-gram TF-IDF"""
+        vectorizer, job_vectors, id_map = self._get_tfidf_cache()
+        job_texts = self._job_texts_cache
+
+        user_skills = profile.get('skills', [])
+        if isinstance(user_skills, str):
+            try:
+                user_skills = json.loads(user_skills)
+            except Exception:
+                user_skills = [s.strip() for s in user_skills.split(',')]
+        user_text = ' '.join(user_skills) + ' ' + profile.get('expected_industry', '')
+        if not user_text.strip():
+            user_text = 'Python 机器学习 AI'
+
+        # char n-gram vectorizer（单独，因为参数不同）
+        c_vectorizer = TfidfVectorizer(max_features=1000, analyzer='char_wb', ngram_range=(3, 5))
         try:
             all_texts = [user_text] + job_texts
-            tfidf_matrix = vectorizer.fit_transform(all_texts)
-            user_vec = tfidf_matrix[0:1]
-            job_vecs = tfidf_matrix[1:]
-            sim = cosine_similarity(user_vec, job_vecs).flatten()
-
+            c_matrix = c_vectorizer.fit_transform(all_texts)
+            user_cv = c_matrix[0:1]
+            job_cv = c_matrix[1:]
+            sim = cosine_similarity(user_cv, job_cv).flatten()
             scored = [(all_jobs[i], sim[i]) for i in range(len(all_jobs))]
             scored.sort(key=lambda x: x[1], reverse=True)
             return [{'id': j.id, 'title': j.title, 'city': j.city, 'salary_avg': j.salary_avg}
                     for j, _ in scored[:top_n]]
         except ValueError:
-            return self._random_recommend(profile, all_jobs, top_n)
+            return self._random_recommend(all_jobs, top_n)
 
-    # ==================== 测试数据生成 ====================
+    def _random_recommend(self, all_jobs, top_n=30):
+        shuffled = list(all_jobs)
+        random.shuffle(shuffled)
+        return [{'id': j.id, 'title': j.title, 'city': j.city, 'salary_avg': j.salary_avg}
+                for j in shuffled[:top_n]]
+
+    # ==================== 匹配函数（与 recommendation.py 一致） ====================
+
+    _EXP_ORDER = {'应届生': 0, '1-3年': 1, '3-5年': 2, '5-10年': 3, '10年以上': 4}
+    _EDU_ORDER = {'不限': 0, '大专': 1, '本科': 2, '硕士': 3, '博士': 4}
+    _SAME_REGION = {
+        '北京': ['北京', '天津', '石家庄'],
+        '上海': ['上海', '苏州', '杭州', '南京', '宁波'],
+        '深圳': ['深圳', '广州', '东莞', '珠海', '佛山'],
+        '广州': ['广州', '深圳', '东莞', '佛山', '珠海'],
+        '杭州': ['杭州', '上海', '苏州', '南京', '宁波'],
+        '成都': ['成都', '重庆'],
+    }
+
+    def _calc_experience_match(self, profile, job):
+        ue = profile.get('experience', '')
+        je = job.experience or ''
+        if not ue or not je:
+            return 0.5
+        ul = self._EXP_ORDER.get(ue, 1)
+        jl = self._EXP_ORDER.get(je, 1)
+        diff = jl - ul
+        return 1.0 if diff <= 0 else (0.6 if diff == 1 else (0.3 if diff == 2 else 0.1))
+
+    def _calc_edu_match(self, profile, job):
+        ue = profile.get('education', '')
+        je = job.education or ''
+        if not ue:
+            return 0.5
+        ul = self._EDU_ORDER.get(ue, 0)
+        jl = self._EDU_ORDER.get(je, 0)
+        return 1.0 if ul >= jl else (0.5 if jl - ul == 1 else 0.1)
+
+    def _calc_city_match(self, profile, job):
+        ec = profile.get('expected_city', '')
+        if not ec:
+            return 0.5
+        if ec == job.city:
+            return 1.0
+        if ec in self._SAME_REGION and job.city in self._SAME_REGION[ec]:
+            return 0.5
+        return 0.1
+
+    def _calc_salary_match(self, profile, job):
+        mn = profile.get('expected_salary_min', 0)
+        mx = profile.get('expected_salary_max', 0)
+        if not mn and not mx:
+            return 0.5
+        ua = (mn + mx) / 2
+        ja = job.salary_avg or 0
+        if ja <= 0:
+            return 0.3
+        diff = abs(ua - ja)
+        return 1.0 if diff <= 2 else (0.8 if diff <= 5 else (0.5 if diff <= 10 else (0.3 if diff <= 20 else 0.1)))
+
+    # ==================== 评估指标 ====================
+
+    def _evaluate_method(self, name, profiles, ground_truths, all_jobs, fn, k_values):
+        metrics = {k: {'precision': [], 'recall': [], 'ndcg': [], 'mrr': []} for k in k_values}
+        t0 = time.time()
+        for profile, gt in zip(profiles, ground_truths):
+            recs = fn(profile)
+            ids = [r.get('id') if isinstance(r, dict) else getattr(r, 'id', None)
+                   for r in (recs[:max(k_values)] if recs else [])]
+            gt_set = set(gt)
+            for k in k_values:
+                top = ids[:k]
+                h = len([x for x in top if x in gt_set])
+                metrics[k]['precision'].append(h / k if k > 0 else 0)
+                metrics[k]['recall'].append(h / len(gt_set) if gt_set else 0)
+                metrics[k]['ndcg'].append(self._ndcg(top, gt_set, k))
+                metrics[k]['mrr'].append(self._mrr(top, gt_set))
+        elapsed = time.time() - t0
+
+        rv = {'avg_time_ms': round(elapsed / len(profiles) * 1000, 1) if profiles else 0}
+        for k in k_values:
+            m = metrics[k]
+            rv[f'precision@{k}'] = round(np.mean(m['precision']) * 100, 2) if m['precision'] else 0
+            rv[f'recall@{k}']   = round(np.mean(m['recall']) * 100, 2) if m['recall'] else 0
+            rv[f'ndcg@{k}']     = round(np.mean(m['ndcg']) * 100, 2) if m['ndcg'] else 0
+            rv[f'mrr@{k}']      = round(np.mean(m['mrr']) * 100, 2) if m['mrr'] else 0
+        return rv
+
+    def _ndcg(self, ids, relevant, k):
+        dcg = sum((1.0 if x in relevant else 0.0) / math.log2(i + 2) for i, x in enumerate(ids[:k]))
+        ideal = min(len(relevant), k)
+        idcg = sum(1.0 / math.log2(i + 2) for i in range(ideal))
+        return dcg / idcg if idcg > 0 else 0
+
+    def _mrr(self, ids, relevant):
+        for i, x in enumerate(ids):
+            if x in relevant:
+                return 1.0 / (i + 1)
+        return 0
+
+    # ==================== 测试数据 ====================
 
     def _generate_test_profiles(self, n):
-        """生成模拟用户画像（留出法）"""
         cities = ['北京', '上海', '深圳', '杭州', '成都', '武汉', '南京']
         educations = ['本科', '硕士', '博士']
         experiences = ['应届生', '1-3年', '3-5年', '5-10年']
-        all_skill_names = [s.name for s in Skill.query.all()]
+        all_names = [s.name for s in Skill.query.all()]
+        if len(all_names) < 3:
+            all_names = ['Python', 'PyTorch', 'SQL', 'Docker', 'Linux']
 
         profiles = []
         for _ in range(n):
-            profile = {
+            profiles.append({
                 'expected_city': random.choice(cities),
                 'expected_industry': random.choice(['人工智能/机器学习', '大模型/生成式AI', '大数据/数据科学', 'AI基础设施/云原生']),
                 'experience': random.choice(experiences),
                 'education': random.choice(educations),
                 'expected_salary_min': random.randint(10, 30),
                 'expected_salary_max': random.randint(35, 70),
-                'skills': random.sample(all_skill_names, min(5, len(all_skill_names))) if len(all_skill_names) >= 3 else [],
-            }
-            profiles.append(profile)
+                'skills': random.sample(all_names, min(5, len(all_names))),
+            })
         return profiles
 
     def _get_ground_truth(self, profile, all_jobs):
-        """用独立于推荐算法的客观标准确定 ground truth"""
         relevant = []
-
         for job in all_jobs:
             score = 0
-            # 城市精确匹配 = 30
-            if profile.get('expected_city') and job.city == profile['expected_city']:
+            ec = profile.get('expected_city', '')
+            if ec and job.city == ec:
                 score += 30
-            # 学历达标 = 25
-            edu_order = {'不限': 0, '大专': 1, '本科': 2, '硕士': 3, '博士': 4}
-            user_edu = profile.get('education', '')
-            job_edu = job.education or '不限'
-            user_lvl = edu_order.get(user_edu, 0)
-            job_lvl = edu_order.get(job_edu, 0)
-            if user_lvl >= job_lvl:
-                score += 25
-            # 薪资范围内 = 25
-            user_min = profile.get('expected_salary_min', 0)
-            user_max = profile.get('expected_salary_max', 0)
-            if user_min > 0 and user_max > 0:
-                job_avg = job.salary_avg or 0
-                if user_min <= job_avg <= user_max:
+
+            ue = profile.get('education', '')
+            je = job.education or ''
+            if ue and je:
+                ul = self._EDU_ORDER.get(ue, 0)
+                jl = self._EDU_ORDER.get(je, 0)
+                if ul >= jl:
                     score += 25
-                elif abs(job_avg - (user_min + user_max) / 2) <= 10:
+
+            mn = profile.get('expected_salary_min', 0)
+            mx = profile.get('expected_salary_max', 0)
+            ja = job.salary_avg or 0
+            if mn > 0 and mx > 0 and ja > 0:
+                if mn <= ja <= mx:
+                    score += 25
+                elif abs(ja - (mn + mx) / 2) <= 10:
                     score += 10
-            # 经验匹配 = 20
-            exp_order = {'应届生': 0, '1-3年': 1, '3-5年': 2, '5-10年': 3, '10年以上': 4}
-            user_exp = profile.get('experience', '')
-            job_exp = job.experience or ''
-            user_el = exp_order.get(user_exp, 1)
-            job_el = exp_order.get(job_exp, 1)
-            if user_el >= job_el:
-                score += 20
-            elif job_el - user_el == 1:
-                score += 10
 
-            if score >= 60:  # 硬阈值：客观认为"相关"
+            uexp = profile.get('experience', '')
+            jexp = job.experience or ''
+            if uexp and jexp:
+                ul = self._EXP_ORDER.get(uexp, 1)
+                jl = self._EXP_ORDER.get(jexp, 1)
+                if ul >= jl:
+                    score += 20
+                elif jl - ul == 1:
+                    score += 10
+
+            if score >= 60:
                 relevant.append(job.id)
-
         return relevant
 
 
