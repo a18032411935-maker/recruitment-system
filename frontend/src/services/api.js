@@ -65,6 +65,8 @@ export const analysisAPI = {
   getRequirementAnalysis: () => request('/analysis/requirement-analysis'),
   getIndustryDemand: () => request('/analysis/industry-demand'),
   getInsights: () => request('/analysis/insights'),
+  getEvaluation: (profiles = 30) => request(`/analysis/evaluation?profiles=${profiles}`),
+  getStatisticalTests: () => request('/analysis/statistical-tests'),
 };
 
 // ==================== 推荐 API ====================

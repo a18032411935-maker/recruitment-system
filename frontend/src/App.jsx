@@ -10,6 +10,7 @@ import RecommendPage from './pages/RecommendPage'
 import AIQAPage from './pages/AIQAPage'
 import JobListPage from './pages/JobListPage'
 import SystemArchitecturePage from './pages/SystemArchitecturePage'
+import ExperimentsPage from './pages/ExperimentsPage'
 
 export default function App() {
   return (
@@ -25,6 +26,7 @@ export default function App() {
         <Route path="ai-qa" element={<AIQAPage />} />
         <Route path="jobs" element={<JobListPage />} />
         <Route path="architecture" element={<SystemArchitecturePage />} />
+        <Route path="experiments" element={<ExperimentsPage />} />
       </Route>
     </Routes>
   )

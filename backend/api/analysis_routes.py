@@ -4,6 +4,8 @@
 from flask import Blueprint, request, jsonify
 from services.analysis_service import AnalysisService
 from services.insights_service import InsightsService
+from services.evaluation import evaluator
+from services.statistical_tests import StatisticalTests
 
 analysis_bp = Blueprint('analysis', __name__, url_prefix='/api/analysis')
 
@@ -68,4 +70,21 @@ def get_dashboard():
 def get_insights():
     """研究发现与洞察"""
     data = InsightsService.generate()
+    return jsonify({'code': 200, 'data': data})
+
+
+@analysis_bp.route('/evaluation', methods=['GET'])
+def get_evaluation():
+    """推荐算法评估指标"""
+    data = evaluator.run_full_evaluation(
+        num_profiles=int(request.args.get('profiles', 30)),
+        k_values=[5, 10, 20],
+    )
+    return jsonify({'code': 200, 'data': data})
+
+
+@analysis_bp.route('/statistical-tests', methods=['GET'])
+def get_statistical_tests():
+    """统计检验"""
+    data = StatisticalTests.run_all_tests()
     return jsonify({'code': 200, 'data': data})

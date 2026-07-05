@@ -11,6 +11,7 @@ import {
   RobotOutlined,
   UnorderedListOutlined,
   ClusterOutlined,
+  FundOutlined,
 } from '@ant-design/icons'
 
 const { Header, Sider, Content } = Layout
@@ -25,6 +26,7 @@ const menuItems = [
   { key: '/ai-qa', icon: <RobotOutlined />, label: 'AI职业顾问' },
   { key: '/jobs', icon: <UnorderedListOutlined />, label: '岗位数据库' },
   { key: '/architecture', icon: <ClusterOutlined />, label: '系统架构' },
+  { key: '/experiments', icon: <FundOutlined />, label: '实验评估' },
 ]
 
 export default function AppLayout() {
