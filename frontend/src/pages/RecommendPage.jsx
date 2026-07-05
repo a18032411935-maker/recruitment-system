@@ -98,12 +98,13 @@ export default function RecommendPage() {
         style={{ marginBottom: 24, maxWidth: 500 }}
       />
 
-      <Row gutter={24}>
+      <Row gutter={24} style={{ height: 'calc(100vh - 200px)' }}>
         {/* ==================== 左侧：画像表单 ==================== */}
-        <Col xs={24} md={8} lg={7}>
+        <Col xs={24} md={8} lg={7} style={{ height: '100%' }}>
           <Card
             title="📝 求职画像"
-            style={{ position: 'sticky', top: 24 }}
+            style={{ height: '100%', display: 'flex', flexDirection: 'column' }}
+            styles={{ body: { flex: 1, overflow: 'auto', padding: '16px 24px' } }}
           >
             <Form form={form} layout="vertical" onFinish={onFinish}>
               <Form.Item name="expected_city" label="期望城市">
@@ -158,28 +159,28 @@ export default function RecommendPage() {
         </Col>
 
         {/* ==================== 右侧：推荐结果 ==================== */}
-        <Col xs={24} md={16} lg={17}>
+        <Col xs={24} md={16} lg={17} style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
           {loading ? (
-            <Card>
-              <div style={{ textAlign: 'center', padding: 120 }}>
+            <Card style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <div style={{ textAlign: 'center', padding: 100 }}>
                 <Spin size="large" />
                 <p style={{ marginTop: 16, color: '#999' }}>正在分析您的画像并匹配合适岗位...</p>
               </div>
             </Card>
           ) : results.length === 0 ? (
-            <Card>
+            <Card style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <div style={{ textAlign: 'center', padding: 100, color: '#999' }}>
                 <TrophyOutlined style={{ fontSize: 48, marginBottom: 16 }} />
                 <p style={{ fontSize: 16 }}>请填写左侧求职画像，AI 将为您智能推荐匹配岗位</p>
               </div>
             </Card>
           ) : (
-            <>
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 16 }}>
               {/* ===== 推荐算法说明卡片 ===== */}
               {algorithm && (
                 <Card
                   size="small"
-                  style={{ marginBottom: 16, background: 'linear-gradient(135deg, #f6ffed 0%, #e6f7ff 100%)', border: '1px solid #91d5ff' }}
+                  style={{ flexShrink: 0, background: 'linear-gradient(135deg, #f6ffed 0%, #e6f7ff 100%)', border: '1px solid #91d5ff' }}
                 >
                   <Row align="middle" gutter={[16, 12]}>
                     <Col xs={24} md={7}>
@@ -241,6 +242,8 @@ export default function RecommendPage() {
               {/* ===== 推荐结果列表 ===== */}
               <Card
                 title={<span style={{ fontSize: 15 }}>🎯 推荐结果 — 共匹配 <strong style={{ color: '#1677ff' }}>{results.length}</strong> 个岗位</span>}
+                style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}
+                styles={{ body: { flex: 1, overflow: 'auto', padding: '16px 24px' } }}
               >
                 <List
                   dataSource={results}
@@ -363,7 +366,7 @@ export default function RecommendPage() {
                   }}
                 />
               </Card>
-            </>
+            </div>
           )}
         </Col>
       </Row>
