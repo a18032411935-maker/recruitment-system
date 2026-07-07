@@ -1,9 +1,9 @@
 import React, { useState } from 'react'
-import { Row, Col, Card, Form, Select, Input, InputNumber, Button, List, Tag, Spin, message, Steps, Progress, Divider, Tooltip, Statistic } from 'antd'
+import { Row, Col, Card, Form, Select, Input, InputNumber, Button, List, Tag, Spin, message, Steps, Progress, Divider, Tooltip, Statistic, Radio } from 'antd'
 import {
   SearchOutlined, TrophyOutlined, EnvironmentOutlined, DollarOutlined, BookOutlined,
   ClockCircleOutlined, CodeOutlined, CalculatorOutlined, InfoCircleOutlined,
-  FundOutlined,
+  FundOutlined, ThunderboltOutlined,
 } from '@ant-design/icons'
 import { recommendAPI } from '../services/api'
 
@@ -40,6 +40,7 @@ export default function RecommendPage() {
   const [results, setResults] = useState([])
   const [algorithm, setAlgorithm] = useState(null)
   const [currentStep, setCurrentStep] = useState(0)
+  const [method, setMethod] = useState('embedding')  // 'tfidf' | 'embedding'
 
   const onFinish = async (values) => {
     try {
@@ -51,6 +52,7 @@ export default function RecommendPage() {
         ...values,
         expected_salary_min: values.expected_salary_min || 0,
         expected_salary_max: values.expected_salary_max || 0,
+        method,
       })
       setResults(data.recommendations || [])
       setAlgorithm(data.algorithm || null)
@@ -147,6 +149,24 @@ export default function RecommendPage() {
                 >
                   {SKILL_OPTIONS.map(s => <Option key={s} value={s}>{s}</Option>)}
                 </Select>
+              </Form.Item>
+
+              <Form.Item label="推荐算法" style={{ marginBottom: 12 }}>
+                <Radio.Group
+                  value={method}
+                  onChange={e => setMethod(e.target.value)}
+                  optionType="button"
+                  buttonStyle="solid"
+                  size="small"
+                  style={{ width: '100%' }}
+                >
+                  <Radio.Button value="embedding" style={{ width: '50%', textAlign: 'center' }}>
+                    <ThunderboltOutlined /> BGE Embedding
+                  </Radio.Button>
+                  <Radio.Button value="tfidf" style={{ width: '50%', textAlign: 'center' }}>
+                    <CodeOutlined /> TF-IDF
+                  </Radio.Button>
+                </Radio.Group>
               </Form.Item>
 
               <Form.Item style={{ marginBottom: 0 }}>

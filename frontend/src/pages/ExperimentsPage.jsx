@@ -44,27 +44,33 @@ export default function ExperimentsPage() {
   const methods = evalData.methods || {}
   const kValues = evalData.config?.k_values || [5, 10, 20]
 
+  const METHOD_LABELS = {
+    bge: 'BGE Embedding + FAISS + Rerank',
+    tfidf: 'TF-IDF + 5维加权',
+    random: '随机推荐 (Baseline)',
+    embedding: 'Sparse Embedding (char n-gram)',
+  }
+  const METHOD_COLORS = ['#722ed1', '#1677ff', '#bfbfbf', '#52c41a']
+
   // 方法对比图
   const compareChartOption = {
     title: { text: '推荐方法 Precision@K 对比', left: 'center', textStyle: { fontSize: 15, fontWeight: 'bold' } },
     tooltip: { trigger: 'axis' },
-    legend: { bottom: 0, data: Object.keys(methods) },
-    grid: { left: '3%', right: '4%', top: 50, bottom: 40 },
+    legend: { bottom: 0, data: Object.keys(methods).map(k => METHOD_LABELS[k] || k) },
+    grid: { left: '3%', right: '4%', top: 50, bottom: 45 },
     xAxis: { type: 'category', data: kValues.map(k => `K=${k}`) },
     yAxis: { type: 'value', name: 'Precision (%)', max: 100 },
     series: Object.entries(methods).map(([key, m], idx) => ({
-      name: key === 'tfidf' ? 'TF-IDF + 5维加权' :
-            key === 'random' ? '随机推荐 (Baseline)' :
-            'Sparse Embedding',
+      name: METHOD_LABELS[key] || key,
       type: 'bar',
       data: kValues.map(k => m[`precision@${k}`] || 0),
       itemStyle: {
-        color: idx === 0 ? '#1677ff' : idx === 1 ? '#d9d9d9' : '#52c41a',
+        color: METHOD_COLORS[idx % METHOD_COLORS.length],
         borderRadius: [6, 6, 0, 0],
       },
-      barWidth: '25%',
+      barWidth: `${Math.min(20, 80 / Object.keys(methods).length)}%`,
       barGap: '10%',
-      label: { show: true, position: 'top', fontSize: 11, formatter: '{c}%' },
+      label: { show: true, position: 'top', fontSize: 10, formatter: '{c}%' },
     })),
   }
 
@@ -76,16 +82,14 @@ export default function ExperimentsPage() {
     xAxis: { type: 'category', data: kValues.map(k => `K=${k}`) },
     yAxis: { type: 'value', name: 'NDCG (%)', max: 100 },
     series: Object.entries(methods).map(([key, m], idx) => ({
-      name: key === 'tfidf' ? 'TF-IDF + 5维加权' :
-            key === 'random' ? '随机推荐 (Baseline)' :
-            'Sparse Embedding',
+      name: METHOD_LABELS[key] || key,
       type: 'line',
       data: kValues.map(k => m[`ndcg@${k}`] || 0),
       smooth: true,
       lineStyle: { width: 3 },
       symbol: 'circle',
       symbolSize: 8,
-      itemStyle: { color: idx === 0 ? '#1677ff' : idx === 1 ? '#d9d9d9' : '#52c41a' },
+      itemStyle: { color: METHOD_COLORS[idx % METHOD_COLORS.length] },
     })),
   }
 
@@ -118,8 +122,7 @@ export default function ExperimentsPage() {
 
   const compareSource = Object.entries(methods).map(([id, m]) => ({
     id,
-    name: id === 'tfidf' ? 'TF-IDF + 5维加权评分' :
-          id === 'random' ? '随机推荐 (Baseline)' : 'Sparse Embedding (3-5 char n-gram)',
+    name: METHOD_LABELS[id] || id,
     ...Object.fromEntries(kValues.map(k => [`precision@${k}`, m[`precision@${k}`] || 0])),
     ...Object.fromEntries(kValues.map(k => [`ndcg@${k}`, m[`ndcg@${k}`] || 0])),
     'mrr@10': m['mrr@10'] || 0,

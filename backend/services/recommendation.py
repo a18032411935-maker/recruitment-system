@@ -266,4 +266,111 @@ class RecommendationEngine:
         } for item in results[:top_n] if item['score'] > 5]
 
 
+    def recommend_embedding(self, profile, top_n=20, recall_k=200):
+        """
+        两阶段检索: Embedding 召回 → 5维 Rerank
+
+        Stage 1 — FAISS 语义召回:
+          - 将用户画像文本 embed 为向量
+          - 在预建索引中检索 Top-K 候选岗位 (recall_k)
+
+        Stage 2 — 5维加权 Rerank:
+          - 对召回候选逐项计算: 技能40% + 经验20% + 学历20% + 城市10% + 薪资10%
+          - 按最终得分排序，返回 Top-N
+
+        优势:
+          - FAISS 在 10万+ 规模下毫秒级检索
+          - Embedding 捕获语义 (如 "Python开发" ≈ "Django工程师")
+          - Rerank 保证显式特征的精确匹配
+        """
+        from services.embedding_service import embedding_service
+
+        # Stage 1: FAISS 语义召回
+        user_skills = []
+        if isinstance(profile.get('skills'), str):
+            try:
+                user_skills = json.loads(profile['skills'])
+            except (json.JSONDecodeError, TypeError):
+                user_skills = [s.strip() for s in profile.get('skills', '').split(',') if s.strip()]
+        else:
+            user_skills = profile.get('skills', [])
+
+        query_text = (
+            f"技能: {', '.join(user_skills)}。"
+            f"行业: {profile.get('expected_industry', '')}。"
+            f"城市: {profile.get('expected_city', '')}。"
+            f"经验: {profile.get('experience', '')}。"
+        )
+        if not user_skills:
+            query_text = profile.get('expected_industry', 'Python AI 机器学习')
+
+        # FAISS 检索 top recall_k 候选
+        candidates = embedding_service.search(query_text, top_k=recall_k)
+
+        if not candidates:
+            # Fallback: 如果索引未构建，回退到 TF-IDF
+            return self.recommend(profile, top_n=top_n)
+
+        # 构建 id → Job 映射
+        all_jobs_map = {j.id: j for j in Job.query.filter(
+            Job.id.in_([c[0] for c in candidates])
+        ).all()}
+
+        # 归一化 embedding 相似度到 [0,1]
+        sims = [s for _, s in candidates]
+        sim_min, sim_max = min(sims), max(sims)
+        sim_range = sim_max - sim_min if sim_max > sim_min else 1
+
+        # Stage 2: 5维 Rerank
+        scores = []
+        for job_id, sim in candidates:
+            job = all_jobs_map.get(job_id)
+            if not job:
+                continue
+
+            # 语义相似度映射到 0~1
+            skill_score = (sim - sim_min) / sim_range
+
+            experience_score = self._calc_experience_match(profile, job)
+            edu_score = self._calc_edu_match(profile, job)
+            city_score = self._calc_city_match(profile, job)
+            salary_score = self._calc_salary_match(profile, job)
+
+            final = (
+                self.skill_weight * skill_score * 100 +
+                self.experience_weight * experience_score * 100 +
+                self.edu_weight * edu_score * 100 +
+                self.city_weight * city_score * 100 +
+                self.salary_weight * salary_score * 100
+            )
+
+            scores.append({
+                'job': job,
+                'score': round(final, 1),
+                'skill_match': round(skill_score * 100, 1),
+                'experience_match': round(experience_score * 100, 1),
+                'education_match': round(edu_score * 100, 1),
+                'city_match': round(city_score * 100, 1),
+                'salary_match': round(salary_score * 100, 1),
+            })
+
+        scores.sort(key=lambda x: x['score'], reverse=True)
+
+        results = []
+        for item in scores[:top_n]:
+            if item['score'] > 5:
+                job_dict = item['job'].to_dict()
+                job_dict['match_score'] = item['score']
+                job_dict['match_detail'] = {
+                    'skill_match': item['skill_match'],
+                    'experience_match': item['experience_match'],
+                    'education_match': item['education_match'],
+                    'city_match': item['city_match'],
+                    'salary_match': item['salary_match'],
+                }
+                results.append(job_dict)
+
+        return results, self.weights
+
+
 recommendation_engine = RecommendationEngine()

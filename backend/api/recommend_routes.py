@@ -32,9 +32,27 @@ def recommend_jobs():
         db.session.add(user_profile)
         db.session.commit()
 
-        # 执行推荐
+        # 执行推荐 (支持 method 参数: 'tfidf' | 'embedding')
         top_n = profile.get('top_n', 20)
-        results, weights = recommendation_engine.recommend(profile, top_n=top_n)
+        method = profile.get('method', 'tfidf')
+
+        if method == 'embedding':
+            results, weights = recommendation_engine.recommend_embedding(
+                profile, top_n=top_n, recall_k=200
+            )
+            algo_name = '两阶段检索 (Embedding召回 + 5维Rerank)'
+            algo_formula = (
+                '最终得分 = 0.40 × 语义相似度(BGE Embedding + FAISS) '
+                '+ 0.20 × 经验匹配 + 0.20 × 学历匹配 '
+                '+ 0.10 × 城市匹配 + 0.10 × 薪资匹配'
+            )
+        else:
+            results, weights = recommendation_engine.recommend(profile, top_n=top_n)
+            algo_name = '多维度加权评分'
+            algo_formula = (
+                '最终得分 = 0.40 × 技能匹配 + 0.20 × 经验匹配 '
+                '+ 0.20 × 学历匹配 + 0.10 × 城市匹配 + 0.10 × 薪资匹配'
+            )
 
         return jsonify({
             'code': 200,
@@ -43,8 +61,8 @@ def recommend_jobs():
                 'recommendations': results,
                 'total': len(results),
                 'algorithm': {
-                    'name': '多维度加权评分',
-                    'formula': '最终得分 = 0.40 × 技能匹配 + 0.20 × 经验匹配 + 0.20 × 学历匹配 + 0.10 × 城市匹配 + 0.10 × 薪资匹配',
+                    'name': algo_name,
+                    'formula': algo_formula,
                     'weights': {
                         'skill': 0.40,
                         'experience': 0.20,
@@ -53,7 +71,9 @@ def recommend_jobs():
                         'salary': 0.10,
                     },
                     'dimensions': [
-                        {'name': '技能匹配', 'weight': 0.40, 'icon': 'code', 'desc': 'TF-IDF 语义相似度 + 技能标签交集'},
+                        {'name': '技能匹配', 'weight': 0.40, 'icon': 'code',
+                         'desc': 'BGE Embedding (sentence-transformers) + FAISS 语义检索' if method == 'embedding'
+                                else 'TF-IDF 语义相似度 + 技能标签交集'},
                         {'name': '经验匹配', 'weight': 0.20, 'icon': 'clock', 'desc': '工作年限层级匹配'},
                         {'name': '学历匹配', 'weight': 0.20, 'icon': 'book', 'desc': '学历达标判定'},
                         {'name': '城市匹配', 'weight': 0.10, 'icon': 'location', 'desc': '城市及同区域匹配'},

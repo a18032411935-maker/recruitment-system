@@ -126,11 +126,19 @@ def get_suggestions():
 @ai_bp.route('/health', methods=['GET'])
 def health_check():
     """AI服务健康检查"""
+    from services.embedding_service import embedding_service
+    emb_stats = embedding_service.get_index_stats()
+    model_info = {
+        'model_name': embedding_service.MODEL_NAME,
+        'model_available': embedding_service._model_available,
+        'model_error': embedding_service._model_error,
+    }
     return jsonify({
         'code': 200,
         'data': {
             'status': 'ok',
             'api_configured': bool(ai_service.api_key),
-            'model': ai_service.model,
+            'llm_model': ai_service.model,
+            'embedding': {**emb_stats, **model_info},
         }
     })

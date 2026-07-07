@@ -47,13 +47,14 @@ class RecommendationEvaluator:
         return self._tfidf_cache
 
     def run_full_evaluation(self, num_profiles=10, k_values=(5, 10, 20)):
-        """完整评估（预计算 TF-IDF，<3 秒完成）"""
+        """完整评估（预计算 TF-IDF + Embedding，<5 秒完成）"""
         all_jobs = Job.query.all()
         if len(all_jobs) < 30:
             return {'error': '数据不足，至少需要 30 条岗位'}
 
         # 预计算
         self._get_tfidf_cache()
+        self._ensure_embedding_index()
 
         # 生成测试画像
         profiles = self._generate_test_profiles(num_profiles)
@@ -85,6 +86,18 @@ class RecommendationEvaluator:
             k_values
         )
 
+        # BGE Embedding + FAISS (如果可用)
+        from services.embedding_service import embedding_service
+        if embedding_service._built and embedding_service._index is not None:
+            bge_results = self._evaluate_method(
+                'BGE Embedding + FAISS + 5维Rerank',
+                profiles, ground_truths, all_jobs,
+                lambda p: self._bge_recommend(p, all_jobs, top_n=30),
+                k_values
+            )
+        else:
+            bge_results = None
+
         return {
             'config': {
                 'num_profiles': num_profiles,
@@ -96,6 +109,7 @@ class RecommendationEvaluator:
                 'tfidf': tfidf_results,
                 'random': random_results,
                 'embedding': embedding_results,
+                **({'bge': bge_results} if bge_results else {}),
             },
             'profile_sample': [
                 {
@@ -177,6 +191,60 @@ class RecommendationEvaluator:
                     for j, _ in scored[:top_n]]
         except ValueError:
             return self._random_recommend(all_jobs, top_n)
+
+    def _ensure_embedding_index(self):
+        """确保 FAISS 索引已构建（带超时保护，失败则优雅降级）"""
+        try:
+            from services.embedding_service import embedding_service
+            # 如果模型不可用（网络不通），直接跳过
+            embedding_service.build_index()
+        except Exception as e:
+            print(f"[Evaluator] Embedding 索引构建跳过: {e}")
+            pass  # 无声降级 — BGE 方法将不出现在对比中
+
+    def _bge_recommend(self, profile, all_jobs, top_n=30):
+        """BGE Embedding + FAISS + 5维 Rerank"""
+        from services.embedding_service import embedding_service
+
+        user_skills = profile.get('skills', [])
+        if isinstance(user_skills, str):
+            try:
+                user_skills = json.loads(user_skills)
+            except Exception:
+                user_skills = [s.strip() for s in user_skills.split(',')]
+        query_text = (
+            f"技能: {', '.join(user_skills)}。"
+            f"行业: {profile.get('expected_industry', '')}。"
+        )
+        if not user_skills:
+            query_text = 'Python AI 机器学习'
+
+        candidates = embedding_service.search(query_text, top_k=100)
+        if not candidates:
+            return self._random_recommend(all_jobs, top_n)
+
+        all_jobs_map = {j.id: j for j in all_jobs}
+        sims = [s for _, s in candidates]
+        sim_min, sim_max = min(sims), max(sims)
+        sim_range = sim_max - sim_min if sim_max > sim_min else 1
+
+        scores = []
+        for job_id, sim in candidates:
+            job = all_jobs_map.get(job_id)
+            if not job:
+                continue
+            skill_s = (sim - sim_min) / sim_range
+            final = (
+                0.40 * skill_s * 100 +
+                0.20 * self._calc_experience_match(profile, job) * 100 +
+                0.20 * self._calc_edu_match(profile, job) * 100 +
+                0.10 * self._calc_city_match(profile, job) * 100 +
+                0.10 * self._calc_salary_match(profile, job) * 100
+            )
+            scores.append((job, final))
+        scores.sort(key=lambda x: x[1], reverse=True)
+        return [{'id': j.id, 'title': j.title, 'city': j.city, 'salary_avg': j.salary_avg}
+                for j, _ in scores[:top_n]]
 
     def _random_recommend(self, all_jobs, top_n=30):
         shuffled = list(all_jobs)
